@@ -163,6 +163,14 @@
   .colorSwatchPick{display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;}
   .colorDot{width:26px; height:26px; border-radius:50%; cursor:pointer; border:2px solid transparent;}
   .colorDot.selected{border-color:var(--ink);}
+
+  .areaLabel{
+    background:rgba(247,242,231,.92); border:none; box-shadow:var(--shadow);
+    padding:3px 8px; border-radius:8px; font-weight:700; font-size:12px; color:var(--ink);
+    white-space:nowrap;
+  }
+  .areaLabel::before{display:none;}
+  .liveVertex{filter:drop-shadow(0 1px 2px rgba(0,0,0,.4));}
 </style>
 </head>
 <body>
@@ -175,6 +183,7 @@
     <span class="eyebrow">forage tracker</span>
   </div>
   <div id="gpsChip"><span id="gpsDot"></span><span id="gpsText">locating…</span></div>
+  <button class="iconbtn" id="btnLayers" title="Satellite / map view">🛰️</button>
   <button class="iconbtn" id="btnLocate" title="Center on me">🎯</button>
   <button class="iconbtn" id="btnMenu" title="My spots">📋</button>
 </div>
@@ -236,7 +245,8 @@
     other:{label:"Other",          color:"#3F6B4A", emoji:"📍"}
   };
   var items = []; // {id,type:'area'|'point',catId,name,coords,createdAt}
-  var layers = {}; // id -> leaflet layer
+  var layers = {}; // id -> leaflet layer (removable from map)
+  var popupTargets = {}; // id -> the specific sub-layer that owns the popup/bounds
 
   var recording = null; // {catGuess, points:[[lat,lng]], polyline}
   var pendingSave = null; // {type, coords} awaiting name/category
@@ -251,10 +261,29 @@
 
   /* ---------------- map ---------------- */
   var map = L.map('map', {zoomControl:false}).setView([20,0], 3);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+
+  var streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom:20, attribution:'&copy; OpenStreetMap contributors'
-  }).addTo(map);
+  });
+  var satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom:20, attribution:'Imagery &copy; Esri, Maxar, Earthstar Geographics'
+  });
+  var onSatellite = false;
+  streetLayer.addTo(map);
   L.control.zoom({position:'bottomright'}).remove(); // custom UI handles this; keep map clean
+
+  document.getElementById('btnLayers').addEventListener('click', function(){
+    onSatellite = !onSatellite;
+    if(onSatellite){
+      map.removeLayer(streetLayer);
+      satLayer.addTo(map);
+      toast('Satellite view — easier to spot bushes & tree cover');
+    } else {
+      map.removeLayer(satLayer);
+      streetLayer.addTo(map);
+      toast('Street map view');
+    }
+  });
 
   /* ---------------- helpers ---------------- */
   function toast(msg, ms){
@@ -315,13 +344,28 @@
       enableHighAccuracy:true, maximumAge:1000, timeout:15000
     });
   }
+  var geoFallbackTried = false;
+  function tryApproxLocationFallback(){
+    if(geoFallbackTried || lastFix) return;
+    geoFallbackTried = true;
+    fetch('https://ipapi.co/json/').then(function(r){ return r.json(); }).then(function(data){
+      if(lastFix) return; // a real GPS fix arrived in the meantime, ignore
+      if(data && data.latitude && data.longitude){
+        map.setView([data.latitude, data.longitude], 12);
+        toast('Centered on your approximate area (from your network) — enable location for a pinpoint fix.', 4200);
+      }
+    }).catch(function(){ /* offline or blocked — keep the world view */ });
+  }
+
   function onFixError(err){
     document.getElementById('gpsDot').classList.remove('live');
     if(err.code === 1){
       document.getElementById('gpsText').textContent = 'location blocked';
-      toast('Location permission was denied — enable it in your browser settings to see yourself on the map.', 3200);
+      toast('Location is blocked for this page. On iPhone/iPad: Settings → Safari → Location → Allow (or tap "aA" in the address bar → Website Settings). This also needs the page opened over https:// — a double-clicked file won\'t be allowed to ask.', 5000);
+      tryApproxLocationFallback();
     } else {
       document.getElementById('gpsText').textContent = 'searching…';
+      tryApproxLocationFallback();
     }
   }
   function onFix(pos){
@@ -344,11 +388,25 @@
       var last = pts[pts.length-1];
       if(!last || haversine(last,[lat,lng]) > 3){ // only log every ~3m of movement
         pts.push([lat,lng]);
-        recording.polyline.setLatLngs(pts);
+        syncRecordingLayers();
         updateRecPill();
         document.getElementById('btnUndo').disabled = pts.length===0;
       }
     }
+  }
+
+  var TRAIL_COLOR = '#FF5A1F'; // high-visibility flagging-tape orange, reads on every basemap
+
+  function syncRecordingLayers(){
+    if(!recording) return;
+    var pts = recording.points;
+    recording.halo.setLatLngs(pts);
+    recording.line.setLatLngs(pts);
+    recording.fill.setLatLngs(pts.length >= 3 ? pts : []);
+    recording.vertices.clearLayers();
+    pts.forEach(function(p){
+      L.circleMarker(p, {radius:5, weight:2, color:'#fff', fillColor:TRAIL_COLOR, fillOpacity:1, className:'liveVertex'}).addTo(recording.vertices);
+    });
   }
 
   /* ---------------- boundary walking ---------------- */
@@ -366,14 +424,21 @@
 
   btnTrack.addEventListener('click', function(){
     if(!recording){
-      recording = {points: lastFix ? [lastFix] : [], polyline: L.polyline([], {color:'#2E4F37', weight:4, dashArray:'1,10', lineCap:'round'}).addTo(map)};
+      recording = {
+        points: lastFix ? [lastFix] : [],
+        halo: L.polyline([], {color:'#ffffff', weight:9, opacity:.85, lineCap:'round', lineJoin:'round'}).addTo(map),
+        fill: L.polygon([], {color:'transparent', weight:0, fillColor:TRAIL_COLOR, fillOpacity:.28}).addTo(map),
+        line: L.polyline([], {color:TRAIL_COLOR, weight:5, opacity:1, lineCap:'round', lineJoin:'round'}).addTo(map),
+        vertices: L.layerGroup().addTo(map)
+      };
       btnTrack.innerHTML = '<span class="sym">⏹</span>Finish area';
       btnTrack.classList.add('stop');
       btnPin.disabled = true;
       btnUndo.disabled = recording.points.length===0;
       document.getElementById('recPill').classList.add('show');
+      syncRecordingLayers();
       updateRecPill();
-      toast('Walk the edge of your patch. Tap the map to add a point manually too.');
+      toast('Walk the edge of your patch — the shaded area fills in as you go. Tap the map to add a point manually too.', 3200);
     } else {
       finishRecording();
     }
@@ -382,7 +447,7 @@
   btnUndo.addEventListener('click', function(){
     if(!recording || recording.points.length===0) return;
     recording.points.pop();
-    recording.polyline.setLatLngs(recording.points);
+    syncRecordingLayers();
     updateRecPill();
     btnUndo.disabled = recording.points.length===0;
   });
@@ -391,7 +456,7 @@
   map.on('click', function(e){
     if(!recording) return;
     recording.points.push([e.latlng.lat, e.latlng.lng]);
-    recording.polyline.setLatLngs(recording.points);
+    syncRecordingLayers();
     updateRecPill();
     btnUndo.disabled = false;
   });
@@ -402,9 +467,10 @@
       toast('Need at least 3 points to close an area — keep walking or tap a few more points.');
       return;
     }
-    map.removeLayer(recording.polyline);
-    var tempLayer = L.polygon(pts, {color:'#2E4F37', weight:2, fillOpacity:.22}).addTo(map);
-    pendingSave = {type:'area', coords:pts, tempLayer:tempLayer};
+    [recording.halo, recording.fill, recording.line, recording.vertices].forEach(function(l){ map.removeLayer(l); });
+    var tempHalo = L.polygon(pts, {color:'#ffffff', weight:7, opacity:.9, fillOpacity:0}).addTo(map);
+    var tempFill = L.polygon(pts, {color:TRAIL_COLOR, weight:3, fillColor:TRAIL_COLOR, fillOpacity:.32}).addTo(map);
+    pendingSave = {type:'area', coords:pts, tempLayer:L.layerGroup([tempHalo, tempFill])};
     openSaveSheet('Name this area', fmtDist(pathLength(pts))+' walked · ~'+fmtArea(polygonArea(pts)));
     resetRecordingUI();
   }
@@ -523,11 +589,17 @@
     var cat = categories[item.catId] || categories.other;
     var layer;
     if(item.type === 'area'){
-      layer = L.polygon(item.coords, {color:cat.color, weight:2, fillColor:cat.color, fillOpacity:.22});
+      var halo = L.polygon(item.coords, {color:'#ffffff', weight:5, opacity:.8, fillOpacity:0, interactive:false});
+      var fill = L.polygon(item.coords, {color:cat.color, weight:3, fillColor:cat.color, fillOpacity:.35});
+      layer = L.featureGroup([halo, fill]);
+      fill.bindTooltip(cat.emoji+' '+item.name, {permanent:true, direction:'center', className:'areaLabel'});
+      fill.bindPopup('<b>'+cat.emoji+' '+item.name+'</b><br><small>'+cat.label+'</small>');
+      popupTargets[item.id] = fill;
     } else {
       layer = L.marker(item.coords, {icon:pinDivIcon(cat)});
+      layer.bindPopup('<b>'+cat.emoji+' '+item.name+'</b><br><small>'+cat.label+'</small>');
+      popupTargets[item.id] = layer;
     }
-    layer.bindPopup('<b>'+cat.emoji+' '+item.name+'</b><br><small>'+cat.label+'</small>');
     layer.addTo(map);
     layers[item.id] = layer;
   }
@@ -558,16 +630,17 @@
         '</div>';
       row.querySelector('b').textContent = item.name;
       row.querySelector('[data-act=go]').addEventListener('click', function(){
-        var layer = layers[item.id];
+        var target = popupTargets[item.id];
         closeSheets();
-        if(item.type==='area'){ map.fitBounds(layer.getBounds(), {maxZoom:19}); }
+        if(item.type==='area'){ map.fitBounds(target.getBounds(), {maxZoom:19, padding:[30,30]}); }
         else { map.setView(item.coords, 19); }
-        layer.openPopup();
+        setTimeout(function(){ target.openPopup(); }, 260);
       });
       row.querySelector('[data-act=del]').addEventListener('click', function(){
         if(!confirm('Delete "'+item.name+'"?')) return;
         map.removeLayer(layers[item.id]);
         delete layers[item.id];
+        delete popupTargets[item.id];
         items = items.filter(function(i){ return i.id !== item.id; });
         unsaved = true;
         renderList();
