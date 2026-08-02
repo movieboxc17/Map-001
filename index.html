@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Patch Map — Forage Tracker</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+  :root{
+    --ink:#241F14;
+    --paper:#F7F2E7;
+    --paper-dim:#EDE6D4;
+    --moss:#3F6B4A;
+    --moss-dark:#2E4F37;
+    --clay:#B5732A;
+    --berry:#4A5FA8;
+    --currant:#8E3B46;
+    --danger:#A23B3B;
+    --line:rgba(36,31,20,0.14);
+    --shadow:0 4px 18px rgba(36,31,20,0.22);
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{height:100%; margin:0; overscroll-behavior:none;}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    color:var(--ink);
+    background:var(--ink);
+  }
+  #map{position:fixed; inset:0; z-index:0;}
+
+  .eyebrow{
+    font-size:11px; font-weight:700; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--moss-dark); opacity:.75;
+  }
+
+  /* ---------- top bar ---------- */
+  #topbar{
+    position:fixed; top:0; left:0; right:0; z-index:20;
+    padding:calc(10px + env(safe-area-inset-top)) 12px 10px;
+    display:flex; align-items:center; gap:10px;
+    background:linear-gradient(180deg, rgba(36,31,20,.55), rgba(36,31,20,0));
+    pointer-events:none;
+  }
+  #topbar > *{pointer-events:auto;}
+  #brand{
+    display:flex; flex-direction:column; line-height:1.1; margin-right:auto;
+    background:var(--paper); padding:8px 12px; border-radius:12px; box-shadow:var(--shadow);
+  }
+  #brand b{font-size:16px; letter-spacing:.01em;}
+  #gpsChip{
+    background:var(--paper); border-radius:999px; padding:8px 12px; box-shadow:var(--shadow);
+    font-size:12px; font-weight:600; display:flex; align-items:center; gap:6px; white-space:nowrap;
+  }
+  #gpsDot{width:8px; height:8px; border-radius:50%; background:#999; flex:none;}
+  #gpsDot.live{background:var(--moss); box-shadow:0 0 0 3px rgba(63,107,74,.25);}
+  .iconbtn{
+    width:40px; height:40px; border-radius:12px; border:none; background:var(--paper);
+    box-shadow:var(--shadow); font-size:18px; display:flex; align-items:center; justify-content:center;
+    cursor:pointer;
+  }
+  .iconbtn:active{transform:scale(.94);}
+
+  /* ---------- bottom bar ---------- */
+  #bottombar{
+    position:fixed; left:0; right:0; bottom:0; z-index:20;
+    padding:10px 12px calc(12px + env(safe-area-inset-bottom));
+    display:flex; gap:10px; align-items:flex-end;
+    background:linear-gradient(0deg, rgba(36,31,20,.6), rgba(36,31,20,0));
+  }
+  .bigbtn{
+    flex:1; border:none; border-radius:16px; padding:14px 10px; font-size:14px; font-weight:700;
+    letter-spacing:.01em; box-shadow:var(--shadow); cursor:pointer; color:var(--paper);
+    background:var(--moss); display:flex; flex-direction:column; align-items:center; gap:4px;
+  }
+  .bigbtn .sym{font-size:20px;}
+  .bigbtn:active{transform:scale(.97);}
+  .bigbtn.secondary{background:var(--clay);}
+  .bigbtn.ghost{background:var(--paper); color:var(--ink); flex:0 0 64px;}
+  .bigbtn.stop{background:var(--danger);}
+  .bigbtn[disabled]{opacity:.5; pointer-events:none;}
+
+  /* ---------- recording readout ---------- */
+  #recPill{
+    position:fixed; left:0; right:0; z-index:20; bottom:96px;
+    display:none; justify-content:center; pointer-events:none;
+  }
+  #recPill.show{display:flex;}
+  #recPill span{
+    background:var(--ink); color:var(--paper); font-size:12px; font-weight:600;
+    padding:8px 14px; border-radius:999px; box-shadow:var(--shadow);
+    display:flex; align-items:center; gap:8px;
+  }
+  #recPill .dot{width:8px; height:8px; border-radius:50%; background:var(--danger); animation:pulse 1.1s infinite;}
+  @keyframes pulse{0%,100%{opacity:1;} 50%{opacity:.25;}}
+
+  /* ---------- panels / modal ---------- */
+  .sheet{
+    position:fixed; left:0; right:0; bottom:0; z-index:40;
+    background:var(--paper); border-radius:20px 20px 0 0; box-shadow:0 -8px 30px rgba(0,0,0,.35);
+    max-height:78vh; overflow:auto; transform:translateY(105%); transition:transform .28s ease;
+    padding:16px 16px calc(20px + env(safe-area-inset-bottom));
+  }
+  .sheet.open{transform:translateY(0);}
+  .sheet h2{margin:0 0 12px; font-size:17px;}
+  .sheetHandle{width:36px; height:4px; background:var(--line); border-radius:999px; margin:0 auto 12px;}
+  .overlay{position:fixed; inset:0; background:rgba(36,31,20,.35); z-index:35; display:none;}
+  .overlay.open{display:block;}
+
+  .row{display:flex; align-items:center; gap:10px;}
+  .rowBetween{display:flex; align-items:center; justify-content:space-between; gap:10px;}
+
+  input[type=text]{
+    width:100%; padding:11px 12px; border-radius:10px; border:1px solid var(--line);
+    background:#fff; font-size:15px; color:var(--ink);
+  }
+  label.field{display:block; font-size:12px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; color:var(--moss-dark); margin:14px 0 6px;}
+
+  .chipRow{display:flex; flex-wrap:wrap; gap:8px;}
+  .catChip{
+    display:flex; align-items:center; gap:6px; padding:9px 12px; border-radius:999px;
+    border:2px solid var(--line); background:#fff; font-size:13px; font-weight:600; cursor:pointer;
+  }
+  .catChip.selected{border-color:var(--moss); background:#EAF1EC;}
+  .catChip .swatch{width:10px; height:10px; border-radius:50%;}
+
+  .btnRow{display:flex; gap:10px; margin-top:16px;}
+  .btn{flex:1; padding:12px; border:none; border-radius:12px; font-weight:700; font-size:14px; cursor:pointer;}
+  .btn.primary{background:var(--moss); color:var(--paper);}
+  .btn.plain{background:var(--paper-dim); color:var(--ink);}
+  .btn.danger{background:var(--danger); color:#fff;}
+
+  .listItem{
+    display:flex; align-items:center; gap:10px; padding:10px 6px; border-bottom:1px solid var(--line);
+  }
+  .listItem .badge{
+    width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+    font-size:16px; flex:none; color:#fff;
+  }
+  .listItem .meta{flex:1; min-width:0;}
+  .listItem .meta b{display:block; font-size:14px;}
+  .listItem .meta span{font-size:12px; color:#6b6455;}
+  .listItem .actions{display:flex; gap:6px;}
+  .miniBtn{border:none; background:var(--paper-dim); border-radius:8px; width:32px; height:32px; font-size:14px; cursor:pointer;}
+
+  .sectionLabel{font-size:11px; font-weight:700; letter-spacing:.1em; text-transform:uppercase; color:#8a8271; margin:16px 0 4px;}
+
+  #toast{
+    position:fixed; left:50%; top:calc(14px + env(safe-area-inset-top)); transform:translateX(-50%);
+    z-index:60; background:var(--ink); color:var(--paper); padding:10px 16px; border-radius:10px;
+    font-size:13px; font-weight:600; opacity:0; pointer-events:none; transition:opacity .25s, transform .25s;
+    box-shadow:var(--shadow); max-width:86vw; text-align:center;
+  }
+  #toast.show{opacity:1; transform:translateX(-50%) translateY(6px);}
+
+  .locDot{background:#2A6FDB; border:3px solid #fff; border-radius:50%; box-shadow:0 0 0 2px rgba(42,111,219,.35);}
+  .pinIcon{display:flex; align-items:center; justify-content:center; border-radius:50% 50% 50% 0;
+    transform:rotate(-45deg); width:30px; height:30px; box-shadow:0 2px 6px rgba(0,0,0,.35); border:2px solid #fff;}
+  .pinIcon span{transform:rotate(45deg); font-size:15px;}
+
+  input[type=file]{display:none;}
+  .catEditRow{display:flex; gap:8px; align-items:center; margin-top:10px;}
+  .catEditRow input[type=text]{flex:1;}
+  .colorSwatchPick{display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;}
+  .colorDot{width:26px; height:26px; border-radius:50%; cursor:pointer; border:2px solid transparent;}
+  .colorDot.selected{border-color:var(--ink);}
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div id="topbar">
+  <div id="brand">
+    <b>🌿 Patch Map</b>
+    <span class="eyebrow">forage tracker</span>
+  </div>
+  <div id="gpsChip"><span id="gpsDot"></span><span id="gpsText">locating…</span></div>
+  <button class="iconbtn" id="btnLocate" title="Center on me">🎯</button>
+  <button class="iconbtn" id="btnMenu" title="My spots">📋</button>
+</div>
+
+<div id="recPill"><span><i class="dot"></i><span id="recText">Recording · 0 pts · 0 m</span></span></div>
+
+<div id="bottombar">
+  <button class="bigbtn ghost" id="btnUndo" title="Remove last point" disabled><span class="sym">↩︎</span></button>
+  <button class="bigbtn" id="btnTrack"><span class="sym">🥾</span>Walk boundary</button>
+  <button class="bigbtn secondary" id="btnPin"><span class="sym">📍</span>Drop pin</button>
+</div>
+
+<div class="overlay" id="overlay"></div>
+
+<!-- Save (name + category) sheet -->
+<div class="sheet" id="saveSheet">
+  <div class="sheetHandle"></div>
+  <h2 id="saveTitle">Save this spot</h2>
+  <label class="field">Name</label>
+  <input type="text" id="saveName" placeholder="e.g. Roadside blueberry bank">
+  <label class="field">Category</label>
+  <div class="chipRow" id="catChipRow"></div>
+  <div class="catEditRow">
+    <input type="text" id="newCatName" placeholder="New category name">
+    <button class="miniBtn" id="btnAddCat">＋</button>
+  </div>
+  <div class="colorSwatchPick" id="colorPick"></div>
+  <div class="btnRow">
+    <button class="btn plain" id="saveCancel">Cancel</button>
+    <button class="btn primary" id="saveConfirm">Save</button>
+  </div>
+</div>
+
+<!-- My spots sheet -->
+<div class="sheet" id="listSheet">
+  <div class="sheetHandle"></div>
+  <h2>My spots</h2>
+  <div class="btnRow" style="margin-top:0;">
+    <button class="btn plain" id="btnExport">⬇︎ Export map</button>
+    <button class="btn plain" id="btnImport">⬆︎ Import map</button>
+    <input type="file" id="fileImport" accept="application/json">
+  </div>
+  <div class="sectionLabel">Saved areas &amp; pins</div>
+  <div id="itemList"></div>
+</div>
+
+<div id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+(function(){
+  "use strict";
+
+  /* ---------------- state ---------------- */
+  var categories = {
+    blueberry:{label:"Blueberries", color:"#4A5FA8", emoji:"🫐"},
+    mushroom:{label:"Mushrooms",   color:"#B5732A", emoji:"🍄"},
+    berry:{label:"Other berries",  color:"#8E3B46", emoji:"🍒"},
+    other:{label:"Other",          color:"#3F6B4A", emoji:"📍"}
+  };
+  var items = []; // {id,type:'area'|'point',catId,name,coords,createdAt}
+  var layers = {}; // id -> leaflet layer
+
+  var recording = null; // {catGuess, points:[[lat,lng]], polyline}
+  var pendingSave = null; // {type, coords} awaiting name/category
+  var selectedCat = "blueberry";
+  var selectedColor = null;
+  var unsaved = false;
+
+  var lastFix = null;
+  var meMarker = null, accCircle = null, watchId = null;
+
+  var palette = ["#4A5FA8","#B5732A","#8E3B46","#3F6B4A","#7A5230","#2E6E7E","#A2478A","#6B7A2E"];
+
+  /* ---------------- map ---------------- */
+  var map = L.map('map', {zoomControl:false}).setView([20,0], 3);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom:20, attribution:'&copy; OpenStreetMap contributors'
+  }).addTo(map);
+  L.control.zoom({position:'bottomright'}).remove(); // custom UI handles this; keep map clean
+
+  /* ---------------- helpers ---------------- */
+  function toast(msg, ms){
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._h);
+    t._h = setTimeout(function(){ t.classList.remove('show'); }, ms||2200);
+  }
+
+  function haversine(a,b){
+    var R=6371000, toRad=Math.PI/180;
+    var dLat=(b[0]-a[0])*toRad, dLng=(b[1]-a[1])*toRad;
+    var la1=a[0]*toRad, la2=b[0]*toRad;
+    var h = Math.sin(dLat/2)**2 + Math.cos(la1)*Math.cos(la2)*Math.sin(dLng/2)**2;
+    return 2*R*Math.asin(Math.sqrt(h));
+  }
+  function pathLength(pts){
+    var d=0; for(var i=1;i<pts.length;i++) d+=haversine(pts[i-1],pts[i]);
+    return d;
+  }
+  function polygonArea(pts){
+    if(pts.length<3) return 0;
+    var toRad=Math.PI/180, R=6371000;
+    var lat0 = pts.reduce(function(s,p){return s+p[0];},0)/pts.length;
+    var xy = pts.map(function(p){
+      return [ (p[1])*toRad*R*Math.cos(lat0*toRad), (p[0])*toRad*R ];
+    });
+    var a=0;
+    for(var i=0;i<xy.length;i++){
+      var j=(i+1)%xy.length;
+      a += xy[i][0]*xy[j][1] - xy[j][0]*xy[i][1];
+    }
+    return Math.abs(a/2);
+  }
+  function fmtDist(m){
+    return m < 1000 ? Math.round(m)+" m" : (m/1000).toFixed(2)+" km";
+  }
+  function fmtArea(m2){
+    return m2 < 10000 ? Math.round(m2)+" m²" : (m2/10000).toFixed(2)+" ha";
+  }
+  function uid(){ return 'id'+Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
+
+  function pinDivIcon(cat){
+    return L.divIcon({
+      className:'', html:'<div class="pinIcon" style="background:'+cat.color+'"><span>'+cat.emoji+'</span></div>',
+      iconSize:[30,30], iconAnchor:[15,28]
+    });
+  }
+
+  /* ---------------- geolocation ---------------- */
+  function startWatch(){
+    if(!('geolocation' in navigator)){
+      document.getElementById('gpsText').textContent = 'no GPS on this device';
+      return;
+    }
+    watchId = navigator.geolocation.watchPosition(onFix, onFixError, {
+      enableHighAccuracy:true, maximumAge:1000, timeout:15000
+    });
+  }
+  function onFixError(err){
+    document.getElementById('gpsDot').classList.remove('live');
+    if(err.code === 1){
+      document.getElementById('gpsText').textContent = 'location blocked';
+      toast('Location permission was denied — enable it in your browser settings to see yourself on the map.', 3200);
+    } else {
+      document.getElementById('gpsText').textContent = 'searching…';
+    }
+  }
+  function onFix(pos){
+    var lat=pos.coords.latitude, lng=pos.coords.longitude, acc=pos.coords.accuracy;
+    lastFix = [lat,lng];
+    document.getElementById('gpsDot').classList.add('live');
+    document.getElementById('gpsText').textContent = '±' + Math.round(acc) + ' m';
+
+    if(!meMarker){
+      meMarker = L.marker([lat,lng], {icon:L.divIcon({className:'locDot', iconSize:[16,16]})}).addTo(map);
+      accCircle = L.circle([lat,lng], {radius:acc, color:'#2A6FDB', weight:1, fillOpacity:.12}).addTo(map);
+      map.setView([lat,lng], 18);
+    } else {
+      meMarker.setLatLng([lat,lng]);
+      accCircle.setLatLng([lat,lng]); accCircle.setRadius(acc);
+    }
+
+    if(recording){
+      var pts = recording.points;
+      var last = pts[pts.length-1];
+      if(!last || haversine(last,[lat,lng]) > 3){ // only log every ~3m of movement
+        pts.push([lat,lng]);
+        recording.polyline.setLatLngs(pts);
+        updateRecPill();
+        document.getElementById('btnUndo').disabled = pts.length===0;
+      }
+    }
+  }
+
+  /* ---------------- boundary walking ---------------- */
+  var btnTrack = document.getElementById('btnTrack');
+  var btnUndo = document.getElementById('btnUndo');
+  var btnPin = document.getElementById('btnPin');
+
+  function updateRecPill(){
+    var pts = recording.points;
+    var pill = document.getElementById('recPill');
+    var text = document.getElementById('recText');
+    pill.classList.add('show');
+    text.textContent = 'Recording · ' + pts.length + ' pts · ' + fmtDist(pathLength(pts));
+  }
+
+  btnTrack.addEventListener('click', function(){
+    if(!recording){
+      recording = {points: lastFix ? [lastFix] : [], polyline: L.polyline([], {color:'#2E4F37', weight:4, dashArray:'1,10', lineCap:'round'}).addTo(map)};
+      btnTrack.innerHTML = '<span class="sym">⏹</span>Finish area';
+      btnTrack.classList.add('stop');
+      btnPin.disabled = true;
+      btnUndo.disabled = recording.points.length===0;
+      document.getElementById('recPill').classList.add('show');
+      updateRecPill();
+      toast('Walk the edge of your patch. Tap the map to add a point manually too.');
+    } else {
+      finishRecording();
+    }
+  });
+
+  btnUndo.addEventListener('click', function(){
+    if(!recording || recording.points.length===0) return;
+    recording.points.pop();
+    recording.polyline.setLatLngs(recording.points);
+    updateRecPill();
+    btnUndo.disabled = recording.points.length===0;
+  });
+
+  // Manual tap-to-add-vertex while recording (great for desktop / precision fixes)
+  map.on('click', function(e){
+    if(!recording) return;
+    recording.points.push([e.latlng.lat, e.latlng.lng]);
+    recording.polyline.setLatLngs(recording.points);
+    updateRecPill();
+    btnUndo.disabled = false;
+  });
+
+  function finishRecording(){
+    var pts = recording.points;
+    if(pts.length < 3){
+      toast('Need at least 3 points to close an area — keep walking or tap a few more points.');
+      return;
+    }
+    map.removeLayer(recording.polyline);
+    var tempLayer = L.polygon(pts, {color:'#2E4F37', weight:2, fillOpacity:.22}).addTo(map);
+    pendingSave = {type:'area', coords:pts, tempLayer:tempLayer};
+    openSaveSheet('Name this area', fmtDist(pathLength(pts))+' walked · ~'+fmtArea(polygonArea(pts)));
+    resetRecordingUI();
+  }
+
+  function resetRecordingUI(){
+    recording = null;
+    btnTrack.innerHTML = '<span class="sym">🥾</span>Walk boundary';
+    btnTrack.classList.remove('stop');
+    btnPin.disabled = false;
+    btnUndo.disabled = true;
+    document.getElementById('recPill').classList.remove('show');
+  }
+
+  /* ---------------- drop pin ---------------- */
+  btnPin.addEventListener('click', function(){
+    if(!lastFix){
+      toast('Still finding your location — try again in a second, or tap the map.');
+      return;
+    }
+    pendingSave = {type:'point', coords:lastFix};
+    openSaveSheet('Drop a pin here', 'Using your current GPS location');
+  });
+
+  /* ---------------- save sheet ---------------- */
+  var saveSheet = document.getElementById('saveSheet');
+  var overlay = document.getElementById('overlay');
+  var listSheet = document.getElementById('listSheet');
+
+  function openSheet(el){ overlay.classList.add('open'); el.classList.add('open'); }
+  function closeSheets(){
+    overlay.classList.remove('open');
+    saveSheet.classList.remove('open');
+    listSheet.classList.remove('open');
+  }
+  overlay.addEventListener('click', function(){
+    // cancel any pending unsaved temp layer
+    if(pendingSave && pendingSave.tempLayer){ map.removeLayer(pendingSave.tempLayer); }
+    pendingSave = null;
+    closeSheets();
+  });
+
+  function renderCatChips(){
+    var row = document.getElementById('catChipRow');
+    row.innerHTML = '';
+    Object.keys(categories).forEach(function(id){
+      var c = categories[id];
+      var chip = document.createElement('div');
+      chip.className = 'catChip' + (id===selectedCat ? ' selected':'');
+      chip.innerHTML = '<span class="swatch" style="background:'+c.color+'"></span>'+c.emoji+' '+c.label;
+      chip.addEventListener('click', function(){ selectedCat = id; renderCatChips(); });
+      row.appendChild(chip);
+    });
+  }
+  function renderColorPick(){
+    var wrap = document.getElementById('colorPick');
+    wrap.innerHTML = '';
+    palette.forEach(function(col){
+      var d = document.createElement('div');
+      d.className = 'colorDot' + (col===selectedColor?' selected':'');
+      d.style.background = col;
+      d.addEventListener('click', function(){ selectedColor = col; renderColorPick(); });
+      wrap.appendChild(d);
+    });
+  }
+  document.getElementById('btnAddCat').addEventListener('click', function(){
+    var nameInput = document.getElementById('newCatName');
+    var name = nameInput.value.trim();
+    if(!name) return;
+    var id = 'cat_' + uid();
+    if(!selectedColor) selectedColor = palette[Object.keys(categories).length % palette.length];
+    categories[id] = {label:name, color:selectedColor, emoji:'📌'};
+    selectedCat = id;
+    nameInput.value = '';
+    renderCatChips();
+    toast('Category "'+name+'" added');
+  });
+
+  function openSaveSheet(title, subtitle){
+    document.getElementById('saveTitle').textContent = title;
+    document.getElementById('saveName').value = '';
+    selectedColor = null;
+    renderCatChips();
+    renderColorPick();
+    openSheet(saveSheet);
+    if(subtitle) toast(subtitle, 2600);
+  }
+
+  document.getElementById('saveCancel').addEventListener('click', function(){
+    if(pendingSave && pendingSave.tempLayer){ map.removeLayer(pendingSave.tempLayer); }
+    pendingSave = null;
+    closeSheets();
+  });
+
+  document.getElementById('saveConfirm').addEventListener('click', function(){
+    if(!pendingSave) return closeSheets();
+    var name = document.getElementById('saveName').value.trim();
+    var cat = categories[selectedCat];
+    if(!name) name = cat.label + ' spot';
+
+    if(pendingSave.tempLayer) map.removeLayer(pendingSave.tempLayer);
+
+    var item = {
+      id: uid(), type: pendingSave.type, catId: selectedCat, name: name,
+      coords: pendingSave.coords, createdAt: Date.now()
+    };
+    items.push(item);
+    addItemLayer(item);
+    unsaved = true;
+    pendingSave = null;
+    closeSheets();
+    toast('Saved "'+name+'"');
+    renderList();
+  });
+
+  function addItemLayer(item){
+    var cat = categories[item.catId] || categories.other;
+    var layer;
+    if(item.type === 'area'){
+      layer = L.polygon(item.coords, {color:cat.color, weight:2, fillColor:cat.color, fillOpacity:.22});
+    } else {
+      layer = L.marker(item.coords, {icon:pinDivIcon(cat)});
+    }
+    layer.bindPopup('<b>'+cat.emoji+' '+item.name+'</b><br><small>'+cat.label+'</small>');
+    layer.addTo(map);
+    layers[item.id] = layer;
+  }
+
+  /* ---------------- list / menu sheet ---------------- */
+  document.getElementById('btnMenu').addEventListener('click', function(){
+    renderList();
+    openSheet(listSheet);
+  });
+
+  function renderList(){
+    var wrap = document.getElementById('itemList');
+    wrap.innerHTML = '';
+    if(items.length === 0){
+      wrap.innerHTML = '<div style="padding:18px 6px; color:#8a8271; font-size:14px;">Nothing saved yet. Walk a boundary or drop a pin to start your map.</div>';
+      return;
+    }
+    items.slice().reverse().forEach(function(item){
+      var cat = categories[item.catId] || categories.other;
+      var row = document.createElement('div');
+      row.className = 'listItem';
+      row.innerHTML =
+        '<div class="badge" style="background:'+cat.color+'">'+cat.emoji+'</div>' +
+        '<div class="meta"><b></b><span>'+cat.label+' · '+(item.type==='area'?'area':'pin')+'</span></div>' +
+        '<div class="actions">' +
+          '<button class="miniBtn" data-act="go">🎯</button>' +
+          '<button class="miniBtn" data-act="del">🗑️</button>' +
+        '</div>';
+      row.querySelector('b').textContent = item.name;
+      row.querySelector('[data-act=go]').addEventListener('click', function(){
+        var layer = layers[item.id];
+        closeSheets();
+        if(item.type==='area'){ map.fitBounds(layer.getBounds(), {maxZoom:19}); }
+        else { map.setView(item.coords, 19); }
+        layer.openPopup();
+      });
+      row.querySelector('[data-act=del]').addEventListener('click', function(){
+        if(!confirm('Delete "'+item.name+'"?')) return;
+        map.removeLayer(layers[item.id]);
+        delete layers[item.id];
+        items = items.filter(function(i){ return i.id !== item.id; });
+        unsaved = true;
+        renderList();
+      });
+      wrap.appendChild(row);
+    });
+  }
+
+  /* ---------------- export / import ---------------- */
+  document.getElementById('btnExport').addEventListener('click', function(){
+    var data = {version:1, categories:categories, items:items};
+    var blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    var stamp = new Date().toISOString().slice(0,10);
+    a.href = url; a.download = 'patch-map-'+stamp+'.json';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    unsaved = false;
+    toast('Map exported — keep this file to reload your spots later');
+  });
+
+  document.getElementById('btnImport').addEventListener('click', function(){
+    document.getElementById('fileImport').click();
+  });
+  document.getElementById('fileImport').addEventListener('change', function(e){
+    var file = e.target.files[0];
+    if(!file) return;
+    var reader = new FileReader();
+    reader.onload = function(){
+      try{
+        var data = JSON.parse(reader.result);
+        if(data.categories) Object.assign(categories, data.categories);
+        if(Array.isArray(data.items)){
+          data.items.forEach(function(item){
+            items.push(item);
+            addItemLayer(item);
+          });
+        }
+        renderList();
+        toast('Imported '+(data.items?data.items.length:0)+' spot(s)');
+        if(items.length){
+          var group = new L.featureGroup(Object.values(layers));
+          map.fitBounds(group.getBounds(), {maxZoom:18, padding:[40,40]});
+        }
+      }catch(err){
+        toast('Could not read that file — is it a Patch Map export?');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  });
+
+  /* ---------------- locate button ---------------- */
+  document.getElementById('btnLocate').addEventListener('click', function(){
+    if(lastFix) map.setView(lastFix, 18);
+    else toast('Still finding your location…');
+  });
+
+  window.addEventListener('beforeunload', function(e){
+    if(unsaved){
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
+  startWatch();
+})();
+</script>
+</body>
+</html>
